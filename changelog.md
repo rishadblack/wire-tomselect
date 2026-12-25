@@ -2,7 +2,7 @@
 
 All notable changes to `rishadblack/wire-tomselect` are documented in this file.
 
-## 3.0.0 - Unreleased
+## 3.0.0 - 2026-12-25
 
 See "Upgrading from 2.x" in the [readme](readme.md#upgrading-from-2x).
 
