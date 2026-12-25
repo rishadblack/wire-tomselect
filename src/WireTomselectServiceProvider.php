@@ -3,23 +3,28 @@
 namespace Rishadblack\WireTomselect;
 
 use Illuminate\Support\ServiceProvider;
-use Livewire\Component;
-use Livewire\Exceptions\MethodNotFoundException;
-use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
-
-use function Livewire\on;
+use Livewire\Features\SupportTesting\Testable;
+use Rishadblack\WireTomselect\Support\ComponentLifecycle;
+use Rishadblack\WireTomselect\Support\QueryMemo;
 
 class WireTomselectServiceProvider extends ServiceProvider
 {
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__.'/../config/wire-tomselect.php', 'wire-tomselect');
+
+        $this->app->scoped(QueryMemo::class);
     }
 
     public function boot(): void
     {
         $this->loadViewsFrom(__DIR__.'/../resources/views', 'wire-tomselect');
-        $this->guardInternalMethods();
+
+        ComponentLifecycle::register();
+
+        if ($this->app->runningUnitTests()) {
+            $this->registerTestingHelper();
+        }
 
         if ($this->app->runningInConsole()) {
             $this->publishes([
@@ -33,28 +38,19 @@ class WireTomselectServiceProvider extends ServiceProvider
     }
 
     /**
-     * Livewire lets the browser call any public method. The dropdown's configuration
-     * and query methods are public for subclasses only, so refuse them here. A listener
-     * also covers subclasses that override those methods as public.
+     * Livewire::test(CitySelect::class, [...])->tomSelectOptions() returns the options the last
+     * request sent to the browser: a search result, an update, or the first render.
      */
-    protected function guardInternalMethods(): void
+    private function registerTestingHelper(): void
     {
-        on('call', function (Component $component, string $method): void {
-            if ($component instanceof SearchComponent && ! $component::isBrowserCallable($method)) {
-                throw new MethodNotFoundException($method);
-            }
-        });
+        Testable::macro('tomSelectOptions', function (): array {
+            /** @var Testable<SearchComponent> $this */
+            $effects = $this->effects;
 
-        // A subclass that redeclares a property loses its #[Locked] attribute. Reactive
-        // properties are updated by the parent, and Livewire refuses browser writes to them.
-        on('update', function (Component $component, string $path): void {
-            $property = explode('.', $path, 2)[0];
-
-            if ($component instanceof SearchComponent
-                && ! $component::isBrowserWritable($property)
-                && ! in_array($property, $component->getReactiveProps(), true)) {
-                throw new CannotUpdateLockedPropertyException($property);
-            }
+            return $effects['returns'][0]
+                ?? $effects['tomselect']['options']
+                ?? $effects['tomselect']['selected']
+                ?? $this->viewData('options');
         });
     }
 }

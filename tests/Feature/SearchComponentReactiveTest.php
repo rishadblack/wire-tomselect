@@ -12,13 +12,10 @@ it('filters the options by the reactive prop on mount', function () {
 
     $component = Livewire::test(FilteredUserSelect::class, ['name' => 'user_id', 'country_id' => 2]);
 
-    expect(collect($component->get('data'))->pluck('name')->all())->toBe(['Bob']);
+    expect(collect($component->tomSelectOptions())->pluck('name')->all())->toBe(['Bob']);
 });
 
-it('exposes the reactive prop names to the alpine component', function () {
-    Livewire::test(FilteredUserSelect::class, ['name' => 'user_id'])
-        ->assertSeeHtml('reactiveProps');
-
+it('knows its reactive props', function () {
     expect((new FilteredUserSelect)->getReactiveProps())->toBe(['country_id']);
 });
 
@@ -46,7 +43,7 @@ it('reloads the options when the parent changes the reactive prop', function () 
     SupportReactiveProps::$pendingChildParams[$component->instance()->getId()] = ['country_id' => 2];
     $component->call('$refresh');
 
-    expect(collect($component->get('data'))->pluck('name')->all())->toBe(['Bob'])
+    expect(collect($component->tomSelectOptions())->pluck('name')->all())->toBe(['Bob'])
         ->and($component->get('country_id'))->toBe(2);
 });
 
@@ -58,5 +55,5 @@ it('keeps the loaded options when the reactive prop is unchanged', function () {
     SupportReactiveProps::$pendingChildParams[$component->instance()->getId()] = ['country_id' => 1];
     $component->set('value', User::where('name', 'Amy')->value('id'));
 
-    expect(collect($component->get('data'))->pluck('name')->all())->toBe(['Amy']);
+    expect($component->effects)->not->toHaveKey('tomselect');
 });

@@ -16,6 +16,7 @@ You write one small PHP class that describes an Eloquent query. The package rend
 - [Configuration reference](#configuration-reference)
 - [Blade attributes](#blade-attributes)
 - [Labels, rich rows and search](#labels-rich-rows-and-search)
+- [Performance](#performance)
 - [Joins](#joins)
 - [Multiple selection](#multiple-selection)
 - [Dependent dropdowns](#dependent-dropdowns)
@@ -26,16 +27,18 @@ You write one small PHP class that describes an Eloquent query. The package rend
 - [Testing](#testing)
 - [Customizing the markup](#customizing-the-markup)
 - [Troubleshooting](#troubleshooting)
-- [Upgrading from 1.x](#upgrading-from-1x)
+- [Upgrading from 2.x](#upgrading-from-2x)
 
 ## Requirements
 
 | Dependency | Version |
 |---|---|
-| PHP | 8.3 or newer |
-| Laravel | 11, 12 or 13 |
-| Livewire | 3 or 4 (Alpine is bundled with Livewire) |
-| tom-select (npm) | 2.x |
+| PHP | 8.4 or newer |
+| Laravel | 13 |
+| Livewire | 4.4 or newer (Alpine is bundled with Livewire) |
+| tom-select (npm) | 2.7 or newer |
+
+On PHP 8.3, Laravel 11 or 12, or Livewire 3, use version 2.
 
 ## Installation
 
@@ -52,7 +55,7 @@ npm install tom-select
 import '../../vendor/rishadblack/wire-tomselect/resources/js/wire-tomselect-all.js';
 ```
 
-The script registers the `wireTomselect` Alpine component. Nothing else is needed in the browser.
+The script registers the `wireTomselect` Alpine component and imports only the parts of Tom Select it uses. Nothing else is needed in the browser.
 
 **3. Load the Tom Select stylesheet** in `resources/css/app.css`. Pick the theme that matches your CSS framework:
 
@@ -146,17 +149,21 @@ Call these methods inside `configure()`. It runs on every render and every searc
 | Method | Default | What it does |
 |---|---|---|
 | `isSearchable()` | off | Searches on the server while the user types. Without it, only the initial options are shown. |
-| `setSearchField(array $fields)` | `['name']` | Columns matched with `LIKE %term%`, combined with `OR`. |
+| `setSearchField(array $fields)` | `['name']` | Columns that may contain the typed text, combined with `OR`. |
+| `searchFromStart()` | off | Matches only values that start with the typed text, which lets the database use an index. |
 | `setValueField(string $field)` | `id` | Column used as the option value. |
 | `setLabelField(string $field)` | `name` | Column used as the option label and the default `ORDER BY`. |
 | `setMaxOptions(int $max)` | config `max_options` | Options loaded per request. Always capped by `max_options_limit`. |
 | `showRemoveButton()` | off | Shows a "×" button to clear a single select. Multiple selects always have it. |
+| `loadOnFocus()` | off | Renders only the selected option and fetches the list when the dropdown gets focus. |
+| `cacheOptions(int $seconds, string $scope)` | off | Keeps the default list in the cache. See [Performance](#performance). |
 
 Behaviour worth knowing:
 
 - If `builder()` has no `orderBy`, the results are ordered by the label field.
 - If `builder()` has no `limit`, the option limit is applied, searchable or not.
 - The selected value is always loaded, even when it falls outside the limit.
+- Searching ignores case, and `%` and `_` are ordinary characters.
 
 ```php
 public function builder(): Builder
@@ -174,7 +181,7 @@ public function builder(): Builder
 | `label` | Label text. No label is rendered when it is empty. |
 | `placeholder` | Defaults to "Type to select {label}". |
 | `multiple` | Allows several selections. Bind `wire:model` to an array. |
-| `disabled` | Disables the field. |
+| `disabled` | Disables the field. To change it later, see [Disabling a dropdown](#disabling-a-dropdown). |
 | `max_options` | Overrides the limit for this one instance. Still capped by the config ceiling. |
 | `class`, `label_class` | Extra CSS classes for the select and the label. |
 | `name` | Optional. Defaults to the `wire:model` property. See below. |
@@ -187,6 +194,15 @@ public function builder(): Builder
 {{-- These two are equivalent. --}}
 <livewire:selects.product-select wire:model="product_id" />
 <livewire:selects.product-select wire:model="product_id" name="product_id" />
+```
+
+### Disabling a dropdown
+
+`disabled` is read once. To let the parent switch it later, redeclare it as a reactive property in your dropdown:
+
+```php
+#[Reactive]
+public bool|string $disabled = false;
 ```
 
 ## Labels, rich rows and search
@@ -273,6 +289,43 @@ public function search(Builder $query, string $search): Builder
 }
 ```
 
+## Performance
+
+What the package does on its own:
+
+- Options and configuration are never part of Livewire's state. A dropdown without `#[Reactive]` properties is not sent along when its parent makes a request.
+- Identical dropdowns on one page share one query.
+- Searches run in parallel with other requests. Results that arrive too late are ignored, and a term typed twice while the dropdown is open is not searched twice.
+
+What you can do:
+
+**Load the list on focus** when a page has many dropdowns that are rarely opened:
+
+```php
+public function configure(): void
+{
+    $this->isSearchable();
+    $this->loadOnFocus();
+}
+```
+
+**Cache the default list** when it rarely changes. The scope is required and must name everything the list depends on, because the cache is shared between users. Use `'public'` only for lists every visitor may see. Searches are never cached.
+
+```php
+$this->cacheOptions(300, 'team-'.auth()->user()->current_team_id);
+```
+
+**Help the database on large tables.** "Contains" searches cannot use an ordinary index. Add an index on the label column for the default order, then either call `searchFromStart()` or use a full-text index:
+
+```php
+public function search(Builder $query, string $search): Builder
+{
+    return $query->whereFullText(['name', 'description'], $search);
+}
+```
+
+On PostgreSQL, a trigram index (`gin (name gin_trgm_ops)`) speeds up both kinds of search without code changes.
+
 ## Joins
 
 When `builder()` joins tables, use table-prefixed field names. The prefix is used in SQL, and only the last segment is read from each row.
@@ -335,7 +388,7 @@ class CitySelect extends SearchComponent
 }
 ```
 
-In the parent, bind the controlling field with `wire:model.live` and clear the children when it changes:
+The parent's request brings the new options along, so no second request is made. In the parent, bind the controlling field with `wire:model.live` and clear the children when it changes:
 
 ```php
 use Rishadblack\WireTomselect\Traits\WithTomselect;
@@ -380,7 +433,7 @@ public function builder(): Builder
 
 ## Setting and clearing values from the parent
 
-**To select a value, assign the property.** The dropdown re-renders in the same request. If the option is already loaded it is selected; otherwise the package loads it and selects it. This works for cascades too.
+**To select a value, assign the property.** If the option is already loaded it is selected at once; otherwise the package loads it and selects it. This works for cascades too.
 
 ```php
 public function loadOrder(Order $order): void
@@ -402,7 +455,7 @@ class AddressForm extends Component
     public function clearForm(): void
     {
         $this->reset('country_id', 'city_id');
-        $this->tomSelectReset(['country_id', 'city_id']); // or tomSelectReset() for every dropdown
+        $this->tomSelectReset(['country_id', 'city_id']); // or tomSelectReset() for every dropdown inside this component
     }
 }
 ```
@@ -520,7 +573,7 @@ The error disappears when the user changes the selection.
 
 ## Security
 
-- **Configuration cannot be changed from the browser.** Every configuration property, including the limit and the search and label fields, is `#[Locked]`, and the methods that set them (`setLabelField()`, `setSearchField()`, ...) cannot be called from the browser. The browser can only search and load options. Public methods you add to a subclass yourself are callable, as in any Livewire component.
+- **Configuration cannot be changed from the browser.** The fields, limits and search settings exist only on the server, Blade attributes are locked, and the methods that set them cannot be called. The browser can only search (`searchBuilder()`) and look up options by id (`baseMapWithIds()`). Public methods you add to a subclass yourself are callable, as in any Livewire component.
 - **`builder()` is your authorization boundary.** Whatever it returns can be listed and searched by anyone who can load the page. Scope it on shared tables:
 
   ```php
@@ -530,14 +583,14 @@ The error disappears when the user changes the selection.
   }
   ```
 
-- **Browser input is bounded.** Ids coming from the browser are reduced to scalars, de-duplicated and capped at `max_options_limit`. Search terms are cut at 255 characters. Search values are always bound parameters.
+- **Browser input is bounded.** Ids coming from the browser are reduced to scalars, de-duplicated and capped at `max_options_limit`. Ids that do not fit an integer or UUID key are dropped. Search terms are cut at 255 characters. Search values are always bound parameters.
 - **Rich HTML is trusted output.** Build `html` and `item_html` with Blade's escaping, as shown above.
 
 ## Testing
 
 ### Dropdown components
 
-Test each dropdown's query rules with `Livewire::test()`. The loaded options are in the `data` property.
+Test each dropdown's query rules with `Livewire::test()`. `tomSelectOptions()` returns the options the last request sent to the browser: the first render or a search result.
 
 ```php
 use App\Livewire\Selects\CustomerSelect;
@@ -550,7 +603,7 @@ it('searches customers by email', function () {
 
     $customers = Livewire::test(CustomerSelect::class, ['name' => 'customer_id'])
         ->call('searchBuilder', 'jane@')
-        ->get('data');
+        ->tomSelectOptions();
 
     expect(collect($customers)->pluck('name')->all())->toBe(['Jane Doe']);
 });
@@ -558,7 +611,7 @@ it('searches customers by email', function () {
 it('hides inactive customers', function () {
     Customer::factory()->inactive()->create();
 
-    $customers = Livewire::test(CustomerSelect::class, ['name' => 'customer_id'])->get('data');
+    $customers = Livewire::test(CustomerSelect::class, ['name' => 'customer_id'])->tomSelectOptions();
 
     expect($customers)->toBe([]);
 });
@@ -567,7 +620,7 @@ it('filters cities by the reactive country', function () {
     $city = City::factory()->create();
     City::factory()->create();
 
-    $cities = Livewire::test(CitySelect::class, ['name' => 'city_id', 'country_id' => $city->country_id])->get('data');
+    $cities = Livewire::test(CitySelect::class, ['name' => 'city_id', 'country_id' => $city->country_id])->tomSelectOptions();
 
     expect(collect($cities)->pluck('id')->all())->toBe([$city->id]);
 });
@@ -589,7 +642,7 @@ it('clears the city when the country changes', function () {
 });
 ```
 
-### Browser tests with Pest 4
+### Browser tests with Pest
 
 The Tom Select control and options have stable selectors derived from the dropdown name:
 
@@ -623,43 +676,55 @@ The default view uses Bootstrap classes. Publish it to change the markup:
 php artisan vendor:publish --tag=wire-tomselect-views
 ```
 
-Edit `resources/views/vendor/wire-tomselect/search.blade.php`. Keep the `x-data`, `x-on`, `x-ref="select"` and `wire:ignore` attributes, because the Alpine component depends on them. A Tailwind version only needs different classes on the wrapper, label and error span.
+Edit `resources/views/vendor/wire-tomselect/search.blade.php`. Keep the `x-data`, `x-ref="select"`, `wire:model.change="value"` and `wire:ignore` attributes, because the Alpine component depends on them. A Tailwind version only needs different classes on the wrapper, label and error span. The view is rendered once per dropdown; call `$this->forceRender()` in your subclass if your own markup must change later.
+
+The messages "No results found" and "Could not load the options. Please try again." go through `__()`, so you can translate them in your language files.
 
 ## Troubleshooting
 
 | Symptom | Cause and fix |
 |---|---|
-| The select renders as a plain `<select>` | `wire-tomselect-all.js` is missing or loads after Livewire starts. Import it in `app.js` and rebuild. |
+| The select renders as a plain `<select>` | `wire-tomselect-all.js` is missing. Import it in `app.js` and rebuild. |
 | "requires a unique name attribute or a wire:model binding" | The dropdown has neither. Add `wire:model`, or `name` when rendering it alone. |
 | Two dropdowns change together | Both resolve to the same name. Bind them to different properties or pass distinct `name` values. |
 | Typing does nothing | `isSearchable()` is missing from `configure()`. |
 | Fewer options than expected | `max_options_limit` in the config is lower than `setMaxOptions()`. |
 | A child dropdown does not refresh | The property is not marked `#[Reactive]`, or the parent uses `wire:model` instead of `wire:model.live`. |
 | "Ambiguous column" SQL error | `builder()` joins tables. Use table-prefixed value, label and search fields. |
+| "Could not load the options" | The search request failed. The browser console and the Laravel log have the reason. Typing again retries. |
 | Options show the wrong text | `map()` returned keys other than `id` and `name`. |
 | `CannotUpdateLockedPropertyException` | Something in the browser tried to change configuration. Set it in `configure()` or a Blade attribute. |
 
-## Upgrading from 1.x
+## Upgrading from 2.x
 
-Upgrade to 2.0.1 or later. It runs 1.x code unchanged, including subclasses that redeclare properties (`public $max_options = 50;`), overrides without return types (`search()`, `mount()`, `render()`, `baseMap()`), code that reads `$this->search_query` or calls `baseSelectId()`, views published from 1.x, and the per-field browser events.
+Version 3 needs PHP 8.4, Laravel 13, Livewire 4.4 and Tom Select 2.7. Dropdowns that only define `builder()`, `configure()`, `map()` and `search()` usually need no change. Go through this list:
 
-Only two things need attention:
+1. **Rebuild your assets** (`npm install tom-select@^2.7`, `npm run build`). The PHP and JavaScript parts must come from the same version.
+2. **Republish the view** if you published it. Views from 1.x and 2.x do not work.
+3. **Clear compiled views** with `php artisan view:clear`, and change `livewire.release_token` so that pages still open in a browser reload.
+4. **Tests:** replace `->get('data')` with `->tomSelectOptions()`. `baseMapWithIds()` now returns only the requested options, without the default list.
+5. **Return types:** `search()` must declare `: Builder`, `mount()` `: void` and `render()` `: Illuminate\Contracts\View\View`.
+6. **Redeclared properties** need the type of the parent, for example `public int $max_options = 50;` and `public ?string $placeholder = 'Pick one';`. Set the fields and `searchable` in `configure()`.
+7. **Removed methods and properties:**
 
-1. **Remove the facade.** The empty `WireTomselect` facade and class are gone.
-2. **Update event assertions in tests.** `tomSelectUpdate()` and `tomSelectReset()` now send a named `fields` payload: `->assertDispatched('tom_select_set_reset', fields: ['city_id'])`.
+   | Removed | Use instead |
+   |---|---|
+   | `baseMap()`, `baseMapWithId()` | `searchBuilder()` and `baseMapWithIds()`. To add a fixed option, override `map()` or `searchBuilder()`. |
+   | `$data` | `tomSelectOptions()` in tests |
+   | `$search_query` | the argument of `search()` |
+   | `baseBuilder()`, `baseSelectId()`, `$select_id` | nothing; internal |
+   | `{select_id}_set_value`, `_set_option`, `_set_reset` browser events | assigning the property, `tomSelectUpdate()`, `tomSelectReset()` |
+   | `window.TomSelect`, `window.tom_select_set_value` | import `tom-select` yourself |
 
-Two behaviours changed on purpose:
+8. **Calls from outside:** the configuration methods (`setLabelField()`, `isSearchable()`, ...) are protected. Call them in `configure()`.
 
-- The option limit now applies to non-searchable dropdowns too, capped at 100 by default.
-- Configuration properties are locked against changes from the browser.
+Behaviour that changed on purpose:
 
-Once upgraded, move to the 2.x style at your own pace:
+- `tomSelectReset()` without names clears the dropdowns inside the component that calls it, no longer every dropdown on the page.
+- `%` and `_` in a search are ordinary characters, and searching ignores case on PostgreSQL.
+- A parent that assigns a value the dropdown has not loaded causes one small extra request, unless the dropdown has `#[Reactive]` properties. In return, dropdowns no longer travel with every parent request.
 
-- **Republish the view** if you published it. A 1.x view keeps working, but it carries the old inline script and misses the Alpine component, rich rows and the security fixes in the browser.
-- **Drop `name`** where it equals the `wire:model` property.
-- **Replace `tomSelectUpdate()`** with a plain property assignment where the query can find the value.
-- **Replace the per-field events** (`{select_id}_set_value`, `_set_option`, `_set_reset`) with property assignments and `tomSelectReset()`. They still work but are deprecated.
-- **Use the new publish tags**: `wire-tomselect-config` and `wire-tomselect-views`.
+Coming from 1.x, upgrade to 2.0.3 first and follow its readme.
 
 See [changelog.md](changelog.md) for the full list.
 

@@ -1,0 +1,24 @@
+includes:
+    - vendor/larastan/larastan/extension.neon
+
+parameters:
+    level: 8
+    paths:
+        - src
+    ignoreErrors:
+        # The only variable part is a column name from configure(), wrapped by the query grammar.
+        -
+            message: '#orWhereRaw\(\) expects literal-string#'
+            path: src/SearchComponent.php
+        # optionHtml() takes the name of a view in the application.
+        -
+            message: '#expects view-string#'
+            path: src/SearchComponent.php
+        # WithTomselect is used by applications, not by the package itself.
+        -
+            identifier: trait.unused
+            path: src/Traits/WithTomselect.php
+        # Magic property of Livewire's test object.
+        -
+            message: '#undefined property .*Testable.*\$effects#'
+            path: src/WireTomselectServiceProvider.php

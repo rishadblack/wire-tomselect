@@ -3,22 +3,14 @@
         <label class="form-label {{ $label_class }}" for="{{ $select_id }}_select">{{ $label }}</label>
     @endif
 
-    <div wire:ignore
-        id="{{ $select_id }}_class"
-        x-data="wireTomselect(@js($tomselect_config))"
-        x-on:tom_select_set_value.window="onSetValue($event)"
-        x-on:tom_select_set_reset.window="onReset($event)"
-        x-on:alert.window="onAlert($event)"
-        x-on:{{ $select_id }}_set_value.window="onLegacySetValue($event)"
-        x-on:{{ $select_id }}_set_option.window="onLegacySetOption($event)"
-        x-on:{{ $select_id }}_set_reset.window="onLegacyReset()">
+    <div wire:ignore id="{{ $select_id }}_class" x-data="wireTomselect(@js($tomselect_config))">
         <select
             x-ref="select"
             wire:model.change="value"
             id="{{ $select_id }}_select"
             class="{{ $select_id }}_class {{ $class }}"
             placeholder="{{ $placeholder ?? trim('Type to select '.$label) }}"
-            @disabled($disabled)
+            @disabled($is_disabled)
             {{ $multiple ? 'multiple' : '' }}></select>
 
         <span class="invalid-feedback error_msg"

@@ -1,4 +1,13 @@
-import TomSelect from 'tom-select';
+import TomSelect from 'tom-select/base';
+import removeButton from 'tom-select/plugins/remove_button/plugin.js';
+
+TomSelect.define('remove_button', removeButton);
+
+/** How long a value waits for a dropdown that is still being added to the page. */
+const PENDING_LIFETIME = 10_000;
+
+/** Every live dropdown. One set of window listeners serves all of them. */
+const dropdowns = new Set();
 
 /**
  * Values dispatched through tom_select_set_value before the target dropdown
@@ -6,84 +15,135 @@ import TomSelect from 'tom-select';
  */
 const pendingValues = new Map();
 
-// 1.x globals, read by views published from 1.x.
-window.TomSelect = TomSelect;
-window.tom_select_set_value = window.tom_select_set_value ?? {};
-
-const fieldsFrom = (event) => {
-    const detail = event?.detail;
-
-    if (Array.isArray(detail)) {
-        return detail[0]?.fields ?? detail[0] ?? {};
-    }
-
-    return detail?.fields ?? {};
-};
-
 const toKey = (value) => String(value);
 
-/**
- * Tom Select mutates the option objects it receives (it adds $order), so never
- * hand it Livewire's reactive data directly or the locked "data" property would
- * look dirty on the next request.
- */
-const plain = (value) => (value === undefined || value === null ? [] : JSON.parse(JSON.stringify(value)));
+const toList = (value) => (Array.isArray(value) ? value : [value]);
+
+const isEmpty = (value) => value === null || value === undefined || value === '' || (Array.isArray(value) && value.length === 0);
+
+/** The same for 5 and "5": a select holds strings, the parent usually integers. */
+const fingerprint = (value) => JSON.stringify(isEmpty(value) ? [] : toList(value).map(toKey));
+
+/** Tom Select adds $order and $div to the option objects it receives, so hand it copies. */
+const copy = (options) => (Array.isArray(options) ? options.map((option) => ({ ...option })) : []);
+
+const detailOf = (event) => (Array.isArray(event?.detail) ? event.detail[0] : event?.detail) ?? {};
 
 window.addEventListener('tom_select_set_value', (event) => {
-    Object.entries(fieldsFrom(event) ?? {}).forEach(([name, payload]) => {
-        pendingValues.set(name, payload);
-        window.tom_select_set_value[name] = payload;
+    const detail = detailOf(event);
+
+    Object.entries(detail.fields ?? detail).forEach(([name, payload]) => {
+        const targets = [...dropdowns].filter((dropdown) => dropdown.name === name);
+
+        if (targets.length === 0) {
+            pendingValues.set(name, { payload, at: Date.now() });
+        }
+
+        targets.forEach((dropdown) => dropdown.setFromPayload(payload));
     });
 });
 
-document.addEventListener('alpine:init', () => {
-    window.Alpine.data('wireTomselect', (config) => ({
-        select: null,
+window.addEventListener('tom_select_set_reset', (event) => {
+    const { fields, owner } = detailOf(event);
+    const names = Array.isArray(fields) ? fields : [];
+
+    dropdowns.forEach((dropdown) => {
+        if (names.length ? names.includes(dropdown.name) : dropdown.isInside(owner)) {
+            dropdown.reset();
+        }
+    });
+});
+
+window.addEventListener('alert', (event) => {
+    const { type, data } = detailOf(event);
+
+    if (type === 'error' && data?.validation_errors) {
+        dropdowns.forEach((dropdown) => dropdown.showError(data.validation_errors[dropdown.name]));
+    }
+});
+
+// Values meant for the page being left must not reach a dropdown of the same name on the next one.
+document.addEventListener('livewire:navigating', () => pendingValues.clear());
+
+const takePending = (name) => {
+    const pending = pendingValues.get(name);
+
+    pendingValues.delete(name);
+
+    return pending && Date.now() - pending.at < PENDING_LIFETIME ? pending : null;
+};
+
+/*
+ * Tom Select and the request bookkeeping live outside of Alpine's reactive data:
+ * neither needs to be observed, and proxying a Tom Select instance is slow.
+ */
+const wireTomselect = (config) => {
+    let select = null;
+    let alive = false;
+    let defaults = [];
+    let results = new Map();
+    let searched = false;
+    let failed = false;
+    let searchId = 0;
+    let lookupId = 0;
+    let changeId = 0;
+    let unavailable = new Set();
+    let stopIntercepting = null;
+
+    return {
         error: null,
-        syncToken: 0,
-        defaultOptions: [],
-        searched: false,
+        name: config.name,
 
         init() {
-            this.defaultOptions = plain(this.$wire.data);
-            this.select = new TomSelect(this.$refs.select, this.settings());
+            alive = true;
+            defaults = config.options;
+            select = new TomSelect(this.$refs.select, this.settings());
+            dropdowns.add(this);
 
-            this.select.on('change', () => {
+            select.on('change', () => {
                 this.error = null;
             });
 
             if (config.searchable) {
-                // Back to the default list once the search text is gone or the dropdown closes.
-                this.select.on('type', (text) => {
-                    if (!text) {
+                // Back to the default list once the text no longer describes a search, or the dropdown closes.
+                select.on('type', (text) => {
+                    if (text.length < Math.max(1, config.minSearchLength)) {
                         this.restoreDefaults();
                     }
                 });
-                this.select.on('dropdown_close', () => this.restoreDefaults());
+                select.on('dropdown_close', () => {
+                    this.restoreDefaults();
+                    results.clear();
+                });
             }
 
             this.applyValue(this.$wire.value, true);
 
-            const pending = pendingValues.get(config.name);
+            const pending = takePending(config.name);
 
-            if (pending !== undefined) {
-                pendingValues.delete(config.name);
-                this.setFromPayload(pending);
+            if (pending) {
+                this.setFromPayload(pending.payload);
             }
 
-            this.$wire.$watch('value', (value) => this.syncValue(value));
-
-            config.reactiveProps.forEach((prop) => {
-                this.$wire.$watch(prop, () => {
-                    this.defaultOptions = plain(this.$wire.data);
-                    this.replaceOptions(this.defaultOptions);
-                });
+            // Runs before Livewire updates the value, so the watcher below finds the options in place.
+            stopIntercepting = this.$wire.$interceptMessage(({ onSuccess }) => {
+                onSuccess(({ payload }) => this.receive(payload?.effects?.tomselect));
             });
+
+            this.$wire.$watch('value', (value) => this.syncValue(value));
+            this.$wire.$watch('disabled', (disabled) => this.setDisabled(disabled));
         },
 
         destroy() {
-            this.select?.destroy();
-            this.select = null;
+            alive = false;
+            dropdowns.delete(this);
+
+            if (typeof stopIntercepting === 'function') {
+                stopIntercepting();
+            }
+
+            select?.destroy();
+            select = null;
         },
 
         settings() {
@@ -92,32 +152,30 @@ document.addEventListener('alpine:init', () => {
                 labelField: 'name',
                 searchField: ['name'],
                 maxOptions: null,
+                // Tom Select waits for both one after the other. Rendering needs no delay, searching does.
+                refreshThrottle: 0,
                 loadThrottle: config.loadThrottle,
-                options: plain(this.$wire.data),
+                options: copy(defaults),
                 plugins: config.removeButton ? ['remove_button'] : [],
                 shouldLoad: (query) => config.searchable && query.length >= config.minSearchLength,
-                load: (query, callback) => {
-                    this.$wire.searchBuilder(query)
-                        .then((options) => {
-                            // Show exactly what the server matched: drop the previous
-                            // options (selected ones are kept) and add the results.
-                            this.searched = true;
-                            this.select.clearOptions();
-                            callback(options);
-                        })
-                        .catch(() => callback());
-                },
+                load: (query, callback) => this.load(query, callback),
                 render: {
                     // "html" and "item_html" come from map() and are trusted server output.
                     option: (item, escape) => item.html ?? `<div class="py-1"><span class="text-muted">${escape(item.name)}</span></div>`,
                     item: (item, escape) => item.item_html ?? `<div>${escape(item.name)}</div>`,
+                    no_results: (data, escape) => `<div class="no-results">${escape(failed ? config.messages.failed : config.messages.empty)}</div>`,
                 },
             };
 
+            if (config.loadOnFocus) {
+                settings.preload = 'focus';
+            }
+
             if (config.searchable) {
-                // The server decides what matches (it may search columns that are not
-                // part of the label), so do not filter the results again by name.
+                // The server decides what matches (it may search columns that are not part of
+                // the label), so do not filter again, and skip building the accent tables.
                 settings.score = () => () => 1;
+                settings.diacritics = false;
             }
 
             if (config.createEvent || config.createLoad.length) {
@@ -130,6 +188,95 @@ document.addEventListener('alpine:init', () => {
 
             return settings;
         },
+
+        /**
+         * Called by Tom Select with the typed text, or with '' to fetch the default list on focus.
+         */
+        async load(query, callback) {
+            const id = ++searchId;
+            let options = results.get(query);
+            let problem = null;
+
+            if (!options) {
+                try {
+                    options = await this.$wire.searchBuilder(query);
+                } catch (error) {
+                    problem = error;
+                }
+            }
+
+            if (!alive) {
+                return;
+            }
+
+            // The text changed, or the dropdown closed and cleared it: nobody waits for this answer.
+            if (id !== searchId || select.inputValue() !== query) {
+                this.finishLoading();
+
+                return;
+            }
+
+            failed = problem !== null || !Array.isArray(options);
+
+            if (failed) {
+                console.error('[wire-tomselect] Could not load the options.', problem);
+                options = [];
+                // Fetch the default list again on the next focus.
+                select.wrapper.classList.remove('preloaded');
+            } else if (query === '') {
+                defaults = options;
+            } else {
+                results.set(query, options);
+            }
+
+            searched = query !== '';
+            // Forgets loaded terms and every option that is not selected, so exactly the answer
+            // is shown, and a term that failed can be tried again.
+            select.clearOptions();
+            callback(copy(options));
+        },
+
+        /**
+         * What Tom Select's load callback does, without reopening a closed dropdown.
+         */
+        finishLoading() {
+            select.loading = Math.max(select.loading - 1, 0);
+
+            if (!select.loading) {
+                select.wrapper.classList.remove(select.settings.loadingClass);
+            }
+        },
+
+        /**
+         * Options the server sent along with a response, because a parent changed the
+         * value or a prop the options depend on.
+         */
+        receive(effect) {
+            if (!effect || !alive) {
+                return;
+            }
+
+            if (effect.options) {
+                defaults = effect.options;
+                results.clear();
+                unavailable.clear();
+                searchId++;
+                searched = false;
+                failed = false;
+                select.wrapper.classList.remove('preloaded');
+                this.showDefaults();
+            } else if (effect.selected) {
+                select.addOptions(copy(effect.selected));
+            }
+
+            // The server has already looked: do not ask again for what it could not find.
+            this.serverAnswered = true;
+            queueMicrotask(() => this.$nextTick(() => {
+                this.serverAnswered = false;
+            }));
+        },
+
+        serverAnswered: false,
 
         requestCreate(text) {
             if (config.createEvent) {
@@ -146,102 +293,96 @@ document.addEventListener('alpine:init', () => {
         },
 
         hasOption(value) {
-            return Object.prototype.hasOwnProperty.call(this.select.options, toKey(value));
-        },
-
-        isEmpty(value) {
-            return value === null || value === undefined || value === '' || (Array.isArray(value) && value.length === 0);
+            return Object.prototype.hasOwnProperty.call(select.options, toKey(value));
         },
 
         applyValue(value, silent = false) {
             this.error = null;
 
-            if (this.isEmpty(value)) {
-                this.select.clear(silent);
+            if (isEmpty(value)) {
+                select.clear(silent);
 
                 return;
             }
 
-            this.select.setValue(Array.isArray(value) ? [...value] : value, silent);
+            select.setValue(Array.isArray(value) ? [...value] : value, silent);
         },
 
         /**
-         * Livewire changed the value. Load any option we do not have yet, then select it.
+         * The bound value changed. Load any option we do not have yet, then select it.
          */
         async syncValue(value) {
-            if (this.isEmpty(value)) {
-                this.applyValue(value, true);
+            // Also when the value was emptied: an older lookup must not bring it back.
+            const id = ++lookupId;
 
+            if (!alive) {
                 return;
             }
 
-            const token = ++this.syncToken;
-            const values = Array.isArray(value) ? value : [value];
-            let missing = values.filter((item) => !this.hasOption(item));
+            if (!isEmpty(value)) {
+                const missing = toList(value).filter((item) => !this.hasOption(item) && !unavailable.has(toKey(item)));
 
-            // The server reloads the options in the same request when a parent
-            // assigns a value, so look there before asking for them again.
-            if (missing.length) {
-                const wanted = missing.map(toKey);
-                const loaded = plain(this.$wire.data).filter((option) => wanted.includes(toKey(option.id)));
+                if (missing.length && this.serverAnswered) {
+                    missing.forEach((item) => unavailable.add(toKey(item)));
+                } else if (missing.length) {
+                    let options = null;
 
-                if (loaded.length) {
-                    this.select.addOptions(loaded);
-                    missing = values.filter((item) => !this.hasOption(item));
-                }
-            }
+                    try {
+                        options = await this.$wire.baseMapWithIds(missing);
+                    } catch (error) {
+                        console.error('[wire-tomselect] Could not load options for the selected value.', error);
+                    }
 
-            if (missing.length) {
-                try {
-                    const options = await this.$wire.baseMapWithIds(missing);
-
-                    // A newer value arrived while this request was in flight.
-                    if (token !== this.syncToken) {
+                    if (!alive || id !== lookupId) {
                         return;
                     }
 
                     if (Array.isArray(options)) {
-                        this.select.addOptions(options);
-                        this.select.refreshOptions(false);
+                        select.addOptions(copy(options));
+                        missing.filter((item) => !this.hasOption(item)).forEach((item) => unavailable.add(toKey(item)));
                     }
-                } catch (error) {
-                    console.error('[wire-tomselect] Could not load options for the selected value.', error);
                 }
             }
 
             this.applyValue(value, true);
         },
 
-        /**
-         * Put the default (unsearched) list back after a remote search.
-         */
         restoreDefaults() {
-            if (!this.searched) {
+            failed = false;
+
+            if (!searched) {
                 return;
             }
 
-            this.searched = false;
-            this.replaceOptions(this.defaultOptions);
+            searched = false;
+            // Lets the same term be searched again after reopening.
+            select.lastValue = '';
+            this.showDefaults();
         },
 
         /**
-         * Swap the option list. clearOptions() keeps selected options and forgets
-         * cached searches, so retyping a term reloads.
+         * clearOptions() keeps the selected options.
          */
-        replaceOptions(options) {
-            this.select.clearOptions();
+        showDefaults() {
+            select.clearOptions();
+            select.addOptions(copy(defaults));
+            select.refreshOptions(false);
+        },
 
-            if (Array.isArray(options)) {
-                this.select.addOptions(options);
+        setDisabled(disabled) {
+            if (disabled === true || disabled === 1 || disabled === 'true' || disabled === '1') {
+                select?.disable();
+            } else {
+                select?.enable();
             }
-
-            this.select.refreshOptions(false);
         },
 
         setFromPayload(payload) {
+            changeId++;
+
             if (payload && typeof payload === 'object' && !Array.isArray(payload) && 'value' in payload) {
                 if (payload.options) {
-                    this.select.addOption(plain(payload.options));
+                    select.addOptions(copy(toList(payload.options)));
                 }
 
                 this.applyValue(payload.value);
@@ -252,60 +393,50 @@ document.addEventListener('alpine:init', () => {
             this.applyValue(payload);
         },
 
-        onSetValue(event) {
-            const fields = fieldsFrom(event);
-
-            if (fields && Object.prototype.hasOwnProperty.call(fields, config.name)) {
-                pendingValues.delete(config.name);
-                this.setFromPayload(fields[config.name]);
-            }
-        },
-
-        onReset(event) {
-            const fields = fieldsFrom(event);
-            const names = Array.isArray(fields) ? fields : [];
-
-            if (names.length === 0 || names.includes(config.name)) {
-                this.applyValue(null);
-            }
-        },
-
-        /*
-         * 1.x per-field events: {select_id}_set_value, _set_option and _set_reset.
-         * Kept for apps that dispatch them directly; prefer the trait helpers.
+        /**
+         * Usually the parent has emptied the property as well. Wait for that value to arrive, so
+         * the browser does not send the same change back in another request.
          */
-        legacyPayload(event) {
-            const detail = event?.detail;
+        reset() {
+            const id = ++changeId;
+            const before = fingerprint(this.$wire.value);
 
-            return Array.isArray(detail) ? detail[0] : detail;
+            this.$nextTick(() => {
+                const value = this.$wire.value;
+
+                // A value assigned or pushed in the same response wins over the reset.
+                if (alive && id === changeId && (isEmpty(value) || fingerprint(value) === before)) {
+                    this.applyValue(null, isEmpty(value));
+                }
+            });
         },
 
-        onLegacySetValue(event) {
-            const payload = this.legacyPayload(event);
-
-            this.select.clear(true);
-            this.applyValue(payload === undefined ? this.$wire.value : payload);
+        /**
+         * Whether the dropdown belongs to the given Livewire component. Without one, every dropdown matches.
+         */
+        isInside(componentId) {
+            return !componentId || this.$root.closest(`[wire\\:id="${componentId}"]`) !== null;
         },
 
-        onLegacySetOption(event) {
-            const payload = this.legacyPayload(event);
-
-            this.select.clear(true);
-            this.replaceOptions(plain(payload === undefined ? this.$wire.data : [].concat(payload)));
-        },
-
-        onLegacyReset() {
-            this.select.clear(true);
-            this.applyValue(this.$wire.value);
-        },
-
-        onAlert(event) {
-            const detail = Array.isArray(event.detail) ? event.detail[0] : event.detail;
-            const errors = detail?.type === 'error' ? detail?.data?.validation_errors : null;
-
-            if (errors && errors[config.name]) {
-                this.error = Array.isArray(errors[config.name]) ? errors[config.name][0] : errors[config.name];
+        showError(messages) {
+            if (messages) {
+                this.error = Array.isArray(messages) ? messages[0] : messages;
             }
         },
-    }));
-});
+    };
+};
+
+const register = () => window.Alpine.data('wireTomselect', wireTomselect);
+
+document.addEventListener('alpine:init', register);
+
+// The script arrived after Livewire started: register now and set up the dropdowns that were skipped.
+const skipped = window.Alpine ? [...document.querySelectorAll('[x-data^="wireTomselect("]')].filter((el) => el._x_dataStack) : [];
+
+if (skipped.length) {
+    register();
+    skipped.forEach((el) => {
+        window.Alpine.destroyTree(el);
+        window.Alpine.initTree(el);
+    });
+}

@@ -2,6 +2,44 @@
 
 All notable changes to `rishadblack/wire-tomselect` are documented in this file.
 
+## 3.0.0 - Unreleased
+
+See "Upgrading from 2.x" in the [readme](readme.md#upgrading-from-2x).
+
+### Changed
+
+- **Requires PHP 8.4, Laravel 13, Livewire 4.4 and Tom Select 2.7.**
+- Options and configuration are no longer part of Livewire's state, and a dropdown renders once. With 30 dropdowns on a page, a parent request shrank from 65 KB to 2 KB and its response from 112 KB to 6 KB. With `#[Reactive]` dropdowns: from 68 KB to 32 KB and from 115 KB to 36 KB.
+- Dropdowns without `#[Reactive]` properties no longer travel with every parent request.
+- Identical dropdowns on a page share one query (30 before).
+- `searchBuilder()` and `baseMapWithIds()` are `#[Json]` actions: they run in parallel and send their result once.
+- A search starts one `load_throttle` after the last keystroke. Before, Tom Select waited twice as long as configured.
+- The script imports Tom Select's base build with one plugin (18.7 KB gzipped including Tom Select, 21.8 KB before) and uses one set of window listeners for all dropdowns.
+- `%` and `_` are ordinary characters in a search, and searching ignores case on PostgreSQL.
+- Ids that an integer or UUID key cannot hold are dropped before querying.
+- `tomSelectReset()` without names is limited to the component that calls it.
+- Properties and methods have native types, and the configuration methods are protected.
+
+### Added
+
+- `loadOnFocus()`, `cacheOptions()` and `searchFromStart()`.
+- `tomSelectOptions()` on `Livewire::test()`.
+- `disabled` follows the parent when a subclass redeclares it with `#[Reactive]`.
+- Browser tests, static analysis, and CI lanes for MySQL, PostgreSQL and the lowest supported dependencies.
+
+### Fixed
+
+- A failed search left the previous options on screen as if they matched, and the same term could not be tried again.
+- A search that finished after the dropdown was closed reopened it with outdated results.
+- A cleared value came back when an older lookup finished afterwards.
+- A value pushed for a dropdown that never appeared was applied to a dropdown of the same name on a later page.
+- Dropdowns stayed plain selects when the script loaded after Livewire had started.
+- A selected record that no longer exists cost two queries on every re-render.
+
+### Removed
+
+- All 1.x compatibility code: `baseMap()`, `baseMapWithId()`, `baseBuilder()`, `baseSelectId()`, `$data`, `$search_query`, the per-field browser events, the `window` globals and support for published 1.x views.
+
 ## 2.0.3 - 2026-12-25
 
 ### Security

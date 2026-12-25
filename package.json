@@ -1,0 +1,17 @@
+{
+    "name": "wire-tomselect",
+    "private": true,
+    "type": "module",
+    "description": "Browser script of rishadblack/wire-tomselect. The PHP package ships it; this file only declares its peer dependency and the tools for the browser tests.",
+    "scripts": {
+        "build:test": "vite build --config tests/Browser/vite.config.js"
+    },
+    "peerDependencies": {
+        "tom-select": "^2.7.0"
+    },
+    "devDependencies": {
+        "playwright": "~1.65.2",
+        "tom-select": "^2.7.0",
+        "vite": "^8.4.6"
+    }
+}

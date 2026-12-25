@@ -4,12 +4,17 @@ Contributions are welcome and will be fully credited.
 
 Contributions are accepted via Pull Requests on [Github](https://github.com/rishadblack/wire-tomselect).
 
-# Things you could do
-If you want to contribute but do not know where to start, this list provides some starting points.
-- Add license text
-- Remove rewriteRules.php
-- Set up TravisCI, StyleCI, ScrutinizerCI
-- Write a comprehensive ReadMe
+## Running the checks
+
+```bash
+composer install && npm install
+composer test                             # feature tests
+npm run build:test && composer test:browser
+composer analyse
+composer format
+```
+
+Set `TEST_DATABASE=mysql` or `pgsql` to run the feature tests on a local server with a database named `testing` (see `tests/TestCase.php`). Playwright is held at 1.65 because Pest's browser plugin cannot start 1.66.1.
 
 ## Pull Requests
 

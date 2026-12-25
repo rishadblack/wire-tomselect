@@ -82,6 +82,6 @@ trait WithTomselect
      */
     public function tomSelectReset(array|string $options = []): void
     {
-        $this->dispatch('tom_select_set_reset', fields: array_values((array) $options));
+        $this->dispatch('tom_select_set_reset', fields: array_values((array) $options), owner: $this->getId());
     }
 }

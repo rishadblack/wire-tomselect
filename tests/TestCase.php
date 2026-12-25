@@ -28,6 +28,18 @@ abstract class TestCase extends Orchestra
     {
         $app['config']->set('app.key', 'base64:'.base64_encode(random_bytes(32)));
         $app['config']->set('database.default', 'testing');
+
+        $driver = env('TEST_DATABASE', 'sqlite');
+
+        if ($driver !== 'sqlite') {
+            $app['config']->set('database.connections.testing', [
+                ...$app['config']->get("database.connections.{$driver}"),
+                'host' => '127.0.0.1',
+                'database' => 'testing',
+                'username' => $driver === 'mysql' ? 'root' : 'postgres',
+                'password' => 'password',
+            ]);
+        }
     }
 
     protected function setUp(): void
@@ -41,6 +53,9 @@ abstract class TestCase extends Orchestra
 
     protected function createTables(): void
     {
+        Schema::dropIfExists('users');
+        Schema::dropIfExists('posts');
+
         Schema::create('users', function (Blueprint $table): void {
             $table->id();
             $table->string('name');

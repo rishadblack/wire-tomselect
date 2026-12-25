@@ -14,7 +14,7 @@ description: Use this skill when building searchable Livewire select or dropdown
 
 ## Requirements and Setup
 
-- PHP 8.3+, Laravel 11–13, Livewire 3 or 4. Alpine comes bundled with Livewire; do not install it separately.
+- PHP 8.4+, Laravel 13, Livewire 4.4+, Tom Select 2.7+. Alpine comes bundled with Livewire; do not install it separately.
 - Tom Select must be installed through npm, and the package's script must load before Livewire starts:
 
 ```bash
@@ -32,7 +32,7 @@ import '../../vendor/rishadblack/wire-tomselect/resources/js/wire-tomselect-all.
 ```
 
 - The script registers the `wireTomselect` Alpine component on `alpine:init` and buffers `tom_select_set_value` events that fire before a dropdown exists, for example while a modal is still opening. Do not write Tom Select JavaScript in views.
-- The default view uses Bootstrap classes (`form-group`, `form-label`, `invalid-feedback`). To change the markup, publish the view with `php artisan vendor:publish --tag=wire-tomselect-views` and edit `resources/views/vendor/wire-tomselect/search.blade.php`. Keep the `x-data`, `x-ref="select"` and `x-on` attributes, because the Alpine component depends on them.
+- The default view uses Bootstrap classes (`form-group`, `form-label`, `invalid-feedback`). To change the markup, publish the view with `php artisan vendor:publish --tag=wire-tomselect-views` and edit `resources/views/vendor/wire-tomselect/search.blade.php`. Keep the `x-data`, `x-ref="select"`, `wire:model.change="value"` and `wire:ignore` attributes, because the Alpine component depends on them.
 - Publish the config with `php artisan vendor:publish --tag=wire-tomselect-config`. Keys: `max_options` (default limit, 20), `max_options_limit` (hard ceiling, 100), `load_throttle` (ms, 300), `min_search_length` (1).
 
 ## Creating a Dropdown Component
@@ -71,9 +71,9 @@ class UserSelect extends SearchComponent
 Rules:
 
 - Import `Illuminate\Database\Eloquent\Builder`, not the query builder. `builder()` must return an Eloquent builder.
-- `configure()` runs on every render and every search. Keep it cheap and limited to configuration. Do not run queries there.
-- Do not override `mount()` or `render()` unless you call `parent::mount()` / `parent::render()`. The base `mount()` validates the name, preloads options and builds the select id.
-- Every configuration property (`max_options`, `searchable`, `value_field`, `label_field`, `search_field`, `name`, `multiple`, `create_*`) is `#[Locked]`. Set them from `configure()` or Blade attributes only; the browser cannot change them.
+- `configure()` runs on the first render and every search. Keep it cheap and limited to configuration. Do not run queries there.
+- Do not override `mount()` or `render()` unless you call `parent::mount()` / `parent::render()`. The base `render()` validates the name and loads the options. The view is rendered once per dropdown.
+- Configuration lives only on the server, and Blade attributes are `#[Locked]`. The browser can call `searchBuilder()` and `baseMapWithIds()` and nothing else of the base class.
 - `builder()` is the only authorization boundary. Anything it returns can be listed or searched by whoever can load the page, so scope it to the current user or tenant (`->where('team_id', auth()->user()->team_id)`) when the table is shared.
 - When `map()` reads relations, eager load them in `builder()` (`User::query()->with('company')`). Otherwise every option costs one extra query.
 - Ids coming from the browser (the bound value, `baseMapWithIds()`) are reduced to scalars and capped at `max_options_limit`; search terms are cut at 255 characters. Override `search()` if you need a different cap.
@@ -85,7 +85,10 @@ Call these inside `configure()`:
 | Method | Default | Purpose |
 |---|---|---|
 | `isSearchable()` | off | Turns on server-side search while the user types. Without it, only the initial options are shown. |
-| `setSearchField(array $fields)` | `['name']` | Columns matched with `LIKE %term%`, combined with OR. |
+| `setSearchField(array $fields)` | `['name']` | Columns that may contain the term, combined with OR. Case-insensitive; `%` and `_` are ordinary characters. |
+| `searchFromStart()` | off | Matches only values starting with the term, so an index can be used. |
+| `loadOnFocus()` | off | Renders the selected option only and fetches the list on focus. For pages with many dropdowns. |
+| `cacheOptions(int $seconds, string $scope)` | off | Caches the default list across users. The scope must name the tenant, team or user the list depends on; `'public'` only for lists everyone may see. |
 | `setValueField(string $field)` | `id` | Column used as the option value. |
 | `setLabelField(string $field)` | `name` | Column used as the option label and the default `ORDER BY`. |
 | `setMaxOptions(int $max)` | config `max_options` (20) | Options loaded per request. Always capped by config `max_options_limit` (100). |
@@ -201,7 +204,7 @@ Multiple selection example:
 
 ## Dependent (Cascading) Dropdowns
 
-Add `#[Reactive]` properties to the dropdown subclass and use them in `builder()`. When the parent changes the value, the child re-renders with fresh options in the same request, and the Alpine component swaps them in. No second request is made.
+Add `#[Reactive]` properties to the dropdown subclass and use them in `builder()`. When the parent changes the value, the child re-renders with fresh options in the same request, and the Alpine component swaps them in. No second request is made. Dropdowns without `#[Reactive]` properties are not part of parent requests at all, so add the attribute only where the options depend on it. To let a parent change `disabled` later, redeclare `#[Reactive] public bool|string $disabled = false;`.
 
 ```php
 use Livewire\Attributes\Reactive;
@@ -232,7 +235,7 @@ The parent must bind the controlling field with `wire:model.live`, so that the r
 
 ## Controlling Dropdowns from a Parent Component
 
-**Assigning the bound property is enough.** When a parent action sets `$this->customer_id = 5`, the dropdown is re-rendered in the same request: if the option is already loaded it is selected, otherwise the package loads it with the query and selects it. No event and no extra request is needed, including for cascaded dropdowns whose reactive props change at the same time.
+**Assigning the bound property is enough.** When a parent action sets `$this->customer_id = 5`, the option is selected if it is already loaded; otherwise the package loads it with the query and selects it. No event is needed, including for cascaded dropdowns whose reactive props change at the same time.
 
 ```php
 public function prefill(Order $order): void
@@ -267,7 +270,7 @@ class EditOrder extends Component
     public function resetForm(): void
     {
         $this->reset('customer_id', 'city_id');
-        $this->tomSelectReset(['customer_id', 'city_id']); // or tomSelectReset() to clear every dropdown
+        $this->tomSelectReset(['customer_id', 'city_id']); // or tomSelectReset() for every dropdown inside this component
     }
 }
 ```
@@ -330,7 +333,7 @@ The error is hidden again when the user changes the selection.
 
 ## Testing with Pest
 
-Test dropdown classes directly with `Livewire::test()`. `searchBuilder()`, `baseMap()` and `baseMapWithIds()` return the mapped options, and the `data` property holds them.
+Test dropdown classes directly with `Livewire::test()`. `tomSelectOptions()` returns the options the last request sent to the browser: the first render, or the result of `searchBuilder()` or `baseMapWithIds()`.
 
 ```php
 use App\Livewire\Selects\UserSelect;
@@ -344,9 +347,9 @@ it('searches users by email', function () {
     $component = Livewire::test(UserSelect::class, ['name' => 'user_id'])
         ->call('searchBuilder', 'jane@');
 
-    expect($component->get('data'))
+    expect($component->tomSelectOptions())
         ->toHaveCount(1)
-        ->and($component->get('data.0.name'))->toBe('Jane Doe');
+        ->and($component->tomSelectOptions()[0]['name'])->toBe('Jane Doe');
 });
 
 it('preloads the selected user even when outside the option limit', function () {
@@ -355,7 +358,7 @@ it('preloads the selected user even when outside the option limit', function () 
 
     $component = Livewire::test(UserSelect::class, ['name' => 'user_id', 'value' => $selected->id]);
 
-    expect(collect($component->get('data'))->pluck('id'))->toContain($selected->id);
+    expect(collect($component->tomSelectOptions())->pluck('id'))->toContain($selected->id);
 });
 ```
 
@@ -366,7 +369,7 @@ it('preloads the selected user even when outside the option limit', function () 
 
 - **Options show the wrong text:** `map()` returned keys other than `id`/`name`.
 - **Two dropdowns interfere with each other:** both resolve to the same `name`. Every instance on a page needs a unique bound property or an explicit `name`.
-- **`wireTomselect is not defined` or the select stays plain:** `wire-tomselect-all.js` is missing or loads after Livewire.
+- **`wireTomselect is not defined` or the select stays plain:** `wire-tomselect-all.js` is missing.
 - **Search does nothing:** `isSearchable()` is not called in `configure()`.
 - **Fewer options than expected:** the config ceiling `max_options_limit` is lower than `setMaxOptions()`.
 - **Child options don't refresh:** the property is not marked `#[Reactive]`, or the parent binds with `wire:model` instead of `wire:model.live`.

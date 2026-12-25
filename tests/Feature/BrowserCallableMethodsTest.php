@@ -10,7 +10,6 @@ use Livewire\Livewire;
 use Rishadblack\WireTomselect\SearchComponent;
 use Rishadblack\WireTomselect\Tests\Fixtures\User;
 use Rishadblack\WireTomselect\Tests\Fixtures\UserSelect;
-use Rishadblack\WireTomselect\Tests\Fixtures\V1StyleSelect;
 
 class SelectWithOwnAction extends SearchComponent
 {
@@ -29,10 +28,22 @@ class SelectWithOwnAction extends SearchComponent
     }
 }
 
+class SelectWithPublicConfiguration extends SelectWithOwnAction
+{
+    public array $search_field = ['name'];
+
+    public int $max_options = 7;
+
+    public function setSearchField(array $fields = []): self
+    {
+        return parent::setSearchField($fields);
+    }
+}
+
 class SelectWithReactivePlaceholder extends SelectWithOwnAction
 {
     #[Reactive]
-    public $placeholder;
+    public ?string $placeholder = null;
 }
 
 it('refuses configuration and query methods called from the browser', function (string $method, array $params) {
@@ -45,14 +56,14 @@ it('refuses configuration and query methods called from the browser', function (
     'isSearchable' => ['isSearchable', []],
     'showRemoveButton' => ['showRemoveButton', []],
     'getLabelField' => ['getLabelField', []],
-    'baseSelectId' => ['baseSelectId', []],
-    'baseBuilder' => ['baseBuilder', []],
+    'initialOptions' => ['initialOptions', []],
+    'selectedOptions' => ['selectedOptions', []],
     'builder' => ['builder', []],
     'configure' => ['configure', []],
 ])->throws(MethodNotFoundException::class);
 
 it('refuses a configuration method that a subclass overrides', function () {
-    Livewire::test(V1StyleSelect::class, ['name' => 'user_id'])->call('setSearchField', ['email']);
+    Livewire::test(SelectWithPublicConfiguration::class, ['name' => 'user_id'])->call('setSearchField', ['email']);
 })->throws(MethodNotFoundException::class);
 
 it('keeps methods added by a subclass and livewire actions callable', function () {
@@ -63,7 +74,7 @@ it('keeps methods added by a subclass and livewire actions callable', function (
 });
 
 it('keeps a configuration property locked when a subclass redeclares it', function (string $property, mixed $value) {
-    Livewire::test(V1StyleSelect::class, ['name' => 'user_id'])->set($property, $value);
+    Livewire::test(SelectWithPublicConfiguration::class, ['name' => 'user_id'])->set($property, $value);
 })->with([
     'whole property' => ['search_field', ['country_id']],
     'nested key' => ['search_field.0', 'country_id'],

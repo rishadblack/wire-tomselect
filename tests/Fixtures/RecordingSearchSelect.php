@@ -6,9 +6,9 @@ use Illuminate\Database\Eloquent\Builder;
 use Rishadblack\WireTomselect\SearchComponent;
 
 /**
- * Overrides search() the 1.x way, without a return type, and records the term it receives.
+ * Records the term its search() override receives.
  */
-class LegacySearchSelect extends SearchComponent
+class RecordingSearchSelect extends SearchComponent
 {
     public static ?string $receivedSearch = null;
 
@@ -22,10 +22,7 @@ class LegacySearchSelect extends SearchComponent
         $this->isSearchable();
     }
 
-    /**
-     * @return Builder
-     */
-    public function search(Builder $query, string $search)
+    public function search(Builder $query, string $search): Builder
     {
         static::$receivedSearch = $search;
 

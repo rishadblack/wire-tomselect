@@ -2,19 +2,22 @@
 
 namespace Rishadblack\WireTomselect;
 
+use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
-use Illuminate\View\View;
 use InvalidArgumentException;
+use Livewire\Attributes\Json;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\Modelable;
 use Livewire\Attributes\Reactive;
-use Livewire\Attributes\Renderless;
 use Livewire\Component;
 use ReflectionClass;
 use ReflectionProperty;
+use Rishadblack\WireTomselect\Support\QueryMemo;
 use Rishadblack\WireTomselect\Traits\ComponentHelpers;
 
 use function Livewire\store;
@@ -25,13 +28,16 @@ use function Livewire\store;
  * Subclasses describe the query in builder() and the field configuration in
  * configure(). Everything else (initial load, remote search, preloading the
  * selected value, reacting to parent props) is handled here.
+ *
+ * Options are never kept in Livewire's state. They reach the browser in the first
+ * render, as the return value of a search, or as an effect (see ComponentLifecycle).
  */
 abstract class SearchComponent extends Component
 {
     use ComponentHelpers;
 
     /** Longest search term forwarded to the query. */
-    public const MAX_SEARCH_LENGTH = 255;
+    public const int MAX_SEARCH_LENGTH = 255;
 
     /**
      * Methods of this class the browser may call. Every other method declared here
@@ -39,128 +45,53 @@ abstract class SearchComponent extends Component
      *
      * @var array<int, string>
      */
-    public const BROWSER_METHODS = ['searchBuilder', 'baseMap', 'baseMapWithId', 'baseMapWithIds'];
+    public const array BROWSER_METHODS = ['searchBuilder', 'baseMapWithIds'];
 
     /**
      * Cache of reactive property names per concrete class.
      *
      * @var array<class-string, array<int, string>>
      */
-    protected static array $reactivePropertyCache = [];
+    private static array $reactivePropertyCache = [];
 
-    /*
-     * The properties below are untyped on purpose. 1.x subclasses commonly redeclare
-     * them (public $max_options = 50;), and PHP forbids an untyped redeclaration of a
-     * typed property. The types are documented in the docblocks instead.
-     */
-
-    /**
-     * The selected value. Bound to the parent with wire:model.
-     *
-     * @var mixed
-     */
+    /** The selected value. Bound to the parent with wire:model. */
     #[Modelable]
-    public $value;
+    public mixed $value = null;
 
-    /**
-     * The options currently loaded for the dropdown. Not locked: the 1.x inline
-     * script (in published views) writes it back, and nothing on the server trusts it.
-     *
-     * @var array<int, array{id: mixed, name: mixed}>|null
-     */
-    public $data = [];
-
-    /**
-     * Unique field name. Defaults to the parent's wire:model property. Builds the DOM id and targets events.
-     *
-     * @var string|null
-     */
+    /** Unique field name. Defaults to the parent's wire:model property. Builds the DOM id and targets events. */
     #[Locked]
-    public $name;
+    public ?string $name = null;
 
-    /**
-     * DOM-safe id derived from the name.
-     *
-     * @var string|null
-     */
     #[Locked]
-    public $select_id;
+    public ?string $label = null;
 
-    /** @var string|null */
     #[Locked]
-    public $label;
+    public ?string $label_class = null;
 
-    /** @var string|null */
     #[Locked]
-    public $label_class;
+    public ?string $class = null;
 
-    /** @var string|null */
     #[Locked]
-    public $class;
+    public ?string $placeholder = null;
 
-    /** @var string|null */
+    /** Redeclare with #[Reactive] in a subclass to let the parent change it after the first render. */
     #[Locked]
-    public $placeholder;
+    public bool|string $disabled = false;
 
-    /** @var bool|string */
     #[Locked]
-    public $disabled = false;
+    public bool|string $multiple = false;
 
-    /** @var bool|string */
+    /** Limit for this instance. Wins over setMaxOptions(). 0 means "not set". */
     #[Locked]
-    public $multiple = false;
+    public int $max_options = 0;
 
-    /** @var bool */
+    /** Event dispatched with the typed text when the user creates a new option. */
     #[Locked]
-    public $searchable = false;
+    public ?string $create_event = null;
 
-    /** @var bool */
+    /** "action,component" pair dispatched through the loadComponent event. */
     #[Locked]
-    public $is_remove_button = false;
-
-    /**
-     * Maximum number of options loaded per request. 0 means "use the config default".
-     *
-     * @var int|string
-     */
-    #[Locked]
-    public $max_options = 0;
-
-    /**
-     * The term of the search being run. Readable from builder(), as in 1.x.
-     *
-     * @var string|null
-     */
-    #[Locked]
-    public $search_query;
-
-    /** Limit passed as a Blade attribute. Wins over setMaxOptions() for this instance. */
-    #[Locked]
-    public int $max_options_override = 0;
-
-    /**
-     * Event dispatched with the typed text when the user creates a new option.
-     *
-     * @var string|null
-     */
-    #[Locked]
-    public $create_event;
-
-    /**
-     * "action,component" pair dispatched through the loadComponent event.
-     *
-     * @var string|null
-     */
-    #[Locked]
-    public $create_load_component;
-
-    /** @var array<int, string> */
-    #[Locked]
-    public $create_load = [];
-
-    /** Fingerprint of the reactive props used to render the current options. */
-    #[Locked]
-    public ?string $reactive_signature = null;
+    public ?string $create_load_component = null;
 
     /**
      * Whether the browser may call the method. Methods a subclass adds itself are left to Livewire.
@@ -177,26 +108,29 @@ abstract class SearchComponent extends Component
      */
     final public static function isBrowserWritable(string $property): bool
     {
-        return in_array($property, ['value', 'data'], true) || ! property_exists(self::class, $property);
+        return $property === 'value' || ! property_exists(self::class, $property);
     }
 
     /**
-     * The base Eloquent query for the dropdown.
+     * The base Eloquent query for the dropdown. This is the authorization boundary:
+     * whatever it returns can be listed by anyone who can load the page.
+     *
+     * @return Builder<covariant Model>
      */
-    abstract public function builder(): Builder;
+    abstract protected function builder(): Builder;
 
     /**
      * Configure the fields, search behaviour and limits. Runs on every load.
      */
-    abstract public function configure(): void;
+    abstract protected function configure(): void;
 
     /**
      * Map the loaded models to options. Items must use the keys "id" and "name".
      *
-     * @param  Collection<int, Model>  $collection
-     * @return array<int, array{id: mixed, name: mixed}>
+     * @param  Collection<int, covariant Model>  $collection
+     * @return array<int, array<string, mixed>>
      */
-    public function map(Collection $collection): array
+    protected function map(Collection $collection): array
     {
         $valueField = $this->getValueField(true);
         $labelField = $this->getLabelField(true);
@@ -210,6 +144,7 @@ abstract class SearchComponent extends Component
     /**
      * Render a Blade view to use as an option's "html" (or "item_html") key in map().
      *
+     * @param  view-string  $view
      * @param  array<string, mixed>  $data
      */
     protected function optionHtml(string $view, array $data = []): string
@@ -218,195 +153,268 @@ abstract class SearchComponent extends Component
     }
 
     /**
-     * Replace the default LIKE search. Override for scopes, full-text search or relations.
-     *
-     * The return type is declared in the docblock only, so overrides written for 1.x
-     * without ": Builder" stay compatible. Overrides may add ": Builder" freely.
+     * Replace the default search. Override for scopes, full-text search or relations.
      * The term arrives already trimmed to MAX_SEARCH_LENGTH characters.
      *
-     * @return Builder
+     * @param  Builder<covariant Model>  $query
+     * @return Builder<covariant Model>
      */
-    public function search(Builder $query, string $search)
+    protected function search(Builder $query, string $search): Builder
     {
-        return $query->where(function (Builder $query) use ($search): void {
+        $connection = $query->getModel()->getConnection();
+        $grammar = $connection->getQueryGrammar();
+        $driver = $connection->getDriverName();
+
+        // "!" escapes wildcards the same way on every database; "[" is one on SQL Server.
+        $term = str_replace(['!', '%', '_', '['], ['!!', '!%', '!_', $driver === 'sqlsrv' ? '![' : '['], $search);
+        $pattern = ($this->search_from_start ? '' : '%').$term.'%';
+
+        return $query->where(function (Builder $query) use ($grammar, $driver, $pattern): void {
             foreach ($this->getSearchField() as $field) {
-                $query->orWhere($field, 'like', "%{$search}%");
+                $column = $grammar->wrap($field);
+
+                // PostgreSQL's LIKE is case-sensitive; the other databases follow the collation.
+                $query->orWhereRaw($driver === 'pgsql'
+                    ? "{$column}::text ilike ? escape '!'"
+                    : "{$column} like ? escape '!'", [$pattern]);
             }
         });
     }
 
-    /**
-     * No return type, so 1.x overrides without one stay compatible.
-     *
-     * @return void
-     */
-    public function mount()
+    public function mount(): void
     {
-        $this->disabled = $this->toBoolean($this->disabled);
         $this->multiple = $this->toBoolean($this->multiple);
-        $this->max_options_override = max(0, (int) $this->max_options);
-        $this->create_load = $this->create_load_component
-            ? array_map('trim', explode(',', (string) $this->create_load_component))
-            : [];
-        $this->reactive_signature = $this->reactiveSignature();
-
-        $this->loadSelectedOptions();
     }
 
-    /**
-     * No return type, so 1.x overrides without one stay compatible.
-     *
-     * @return View
-     */
-    public function render()
+    public function render(): View
     {
-        $this->resolveName();
-        $this->applyConfiguration();
+        $this->configure();
 
-        $signature = $this->reactiveSignature();
-
-        // Reload when a parent prop changed, or when the parent assigned a value
-        // that is not among the loaded options. Both happen in the same request
-        // as the parent's update, so the browser needs no extra round trip.
-        if ($this->reactive_signature !== $signature || ! $this->hasOptionsForSelectedIds()) {
-            $this->reactive_signature = $signature;
-            $this->loadSelectedOptions();
-        }
+        $name = $this->resolveName();
+        $options = $this->initialOptions();
 
         return view('wire-tomselect::search', [
-            'tomselect_config' => $this->tomselectConfig(),
-            // Read by views published from 1.x.
-            'reactive_props' => $this->getReactiveProps(),
+            'select_id' => Str::replace('.', '_', $name),
+            'is_disabled' => $this->toBoolean($this->disabled),
+            'options' => $options,
+            'tomselect_config' => [...$this->tomselectConfig($name), 'options' => $options],
         ]);
     }
 
     /**
-     * Generate the DOM-safe select id from the name (1.x API).
-     */
-    public function baseSelectId(): void
-    {
-        $this->select_id = Str::replace('.', '_', (string) $this->name);
-    }
-
-    /**
-     * Search and return the matching options. Called by Tom Select while the user types.
+     * Return the options matching the term, or the default list for an empty one.
      *
-     * @return array<int, array{id: mixed, name: mixed}>
+     * Runs in parallel with other requests, so it must not change any state.
+     *
+     * @return array<int, array<string, mixed>>
      */
-    #[Renderless]
+    #[Json]
     public function searchBuilder(?string $search = null): array
     {
-        return $this->baseMap($search);
+        $this->configure();
+
+        $search = mb_substr(trim((string) $search), 0, static::MAX_SEARCH_LENGTH);
+
+        if (! $this->searchable || $search === '' || mb_strlen($search) < (int) config('wire-tomselect.min_search_length', 1)) {
+            return $this->defaultOptions();
+        }
+
+        return $this->map($this->limited($this->search($this->builder(), $search))->get());
     }
 
     /**
-     * Load the options, optionally filtered by a search term, making sure the given id is present.
+     * Return the options of the given ids, as far as builder() allows them.
      *
-     * @return array<int, array{id: mixed, name: mixed}>
+     * @param  array<mixed>  $ids
+     * @return array<int, array<string, mixed>>
      */
-    #[Renderless]
-    public function baseMap(?string $search = null, mixed $loadId = null): array
-    {
-        return $this->data = $this->loadOptions($search, $loadId === null ? [] : (array) $loadId);
-    }
-
-    /**
-     * Load the options and make sure the given id is present even when outside the limit.
-     *
-     * @return array<int, array{id: mixed, name: mixed}>
-     */
-    #[Renderless]
-    public function baseMapWithId(mixed $id): array
-    {
-        return $this->baseMap(null, $id);
-    }
-
-    /**
-     * Load the options and make sure every given id is present. One query for all ids.
-     *
-     * @param  array<int, mixed>  $ids
-     * @return array<int, array{id: mixed, name: mixed}>
-     */
-    #[Renderless]
+    #[Json]
     public function baseMapWithIds(array $ids): array
     {
-        return $this->baseMap(null, $ids);
+        $this->configure();
+
+        $ids = $this->sanitizeIds($ids);
+
+        return $ids === [] ? [] : $this->map($this->findByIds($ids));
     }
 
-    public function isSearchable(): void
+    /**
+     * The options to start with: the default list plus the selected ones outside of it.
+     *
+     * @internal Called by the package's lifecycle hooks. Not callable from the browser.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    final public function initialOptions(): array
     {
-        $this->searchable = true;
-    }
+        $this->configure();
 
-    public function setMaxOptions(?int $max = null): void
-    {
-        if ($max !== null && $max > 0) {
-            $this->max_options = $max;
+        if ($this->load_on_focus) {
+            return $this->selectedOptions();
         }
+
+        $options = $this->defaultOptions();
+        $loaded = array_map(fn (array $option): string => (string) $option['id'], $options);
+        $missing = array_values(array_filter(
+            $this->selectedIds(),
+            fn (int|string|float $id): bool => ! in_array((string) $id, $loaded, true),
+        ));
+
+        return $missing === [] ? $options : [...$options, ...$this->map($this->findByIds($missing))];
     }
 
-    public function baseBuilder(): Builder
+    /**
+     * The options of the selected value only.
+     *
+     * @internal Called by the package's lifecycle hooks. Not callable from the browser.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    final public function selectedOptions(): array
     {
-        return $this->builder();
+        return $this->baseMapWithIds($this->selectedIds());
     }
 
     /**
      * Names of the properties marked #[Reactive] on the concrete class.
      *
+     * @internal Not callable from the browser.
+     *
      * @return array<int, string>
      */
-    public function getReactiveProps(): array
+    final public function getReactiveProps(): array
     {
-        return static::$reactivePropertyCache[static::class] ??= collect((new ReflectionClass($this))->getProperties(ReflectionProperty::IS_PUBLIC))
-            ->filter(fn (ReflectionProperty $property): bool => $property->getAttributes(Reactive::class) !== [])
-            ->map(fn (ReflectionProperty $property): string => $property->getName())
-            ->values()
-            ->all();
+        return self::$reactivePropertyCache[static::class] ??= array_values(array_map(
+            fn (ReflectionProperty $property): string => $property->getName(),
+            array_filter(
+                (new ReflectionClass($this))->getProperties(ReflectionProperty::IS_PUBLIC),
+                fn (ReflectionProperty $property): bool => $property->getAttributes(Reactive::class) !== [],
+            ),
+        ));
     }
 
     /**
-     * Run the query and map the results.
+     * Reactive properties the options may depend on. Those declared here only affect the field itself.
      *
-     * @param  array<int, mixed>  $ids  Values that must be included even when outside the limit.
-     * @return array<int, array{id: mixed, name: mixed}>
+     * @internal Not callable from the browser.
+     *
+     * @return array<int, string>
      */
-    protected function loadOptions(?string $search = null, array $ids = []): array
+    final public function getOptionProps(): array
     {
-        $this->search_query = filled($search) ? mb_substr($search, 0, static::MAX_SEARCH_LENGTH) : null;
+        return array_values(array_filter(
+            $this->getReactiveProps(),
+            fn (string $property): bool => ! property_exists(self::class, $property),
+        ));
+    }
 
-        $this->applyConfiguration();
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function defaultOptions(): array
+    {
+        $query = $this->limited($this->builder());
+        $key = $this->queryKey($query);
+        $load = fn (): array => $this->map(app(QueryMemo::class)->remember($key, fn (): Collection => $query->get()));
 
-        $query = $this->baseBuilder();
+        return $this->cache_seconds > 0
+            ? Cache::remember('wire-tomselect:'.hash('xxh128', $key.'|'.$this->cache_scope.'|'.app()->getLocale()), $this->cache_seconds, $load)
+            : $load();
+    }
 
-        if ($this->searchable && filled($search)) {
-            $query = $this->search($query, $this->search_query);
-        }
+    /**
+     * Identifies a list by what is actually asked of the database, plus the subclass's own
+     * public properties, since eager loads and map() may depend on those.
+     *
+     * @param  Builder<covariant Model>  $query
+     */
+    private function queryKey(Builder $query): string
+    {
+        $own = array_filter(
+            $this->all(),
+            fn (string $property): bool => ! property_exists(self::class, $property),
+            ARRAY_FILTER_USE_KEY,
+        );
 
+        return hash('xxh128', serialize([
+            static::class,
+            $query->getModel()->getConnection()->getName(),
+            $query->toSql(),
+            array_map(fn (mixed $binding): string => json_encode($binding) ?: '', $query->getBindings()),
+            json_encode($own),
+        ]));
+    }
+
+    /**
+     * Apply the default order and the option limit where builder() sets none.
+     *
+     * @param  Builder<covariant Model>  $query
+     * @return Builder<covariant Model>
+     */
+    private function limited(Builder $query): Builder
+    {
         if (! $query->getQuery()->orders) {
             $query->orderBy($this->getLabelField());
         }
 
         if (! $query->getQuery()->limit) {
-            $query->limit((int) $this->max_options);
+            $query->limit($this->optionLimit());
         }
 
-        $results = $query->get();
+        return $query;
+    }
 
-        $ids = $this->sanitizeIds($ids);
+    private function optionLimit(): int
+    {
+        $requested = $this->max_options > 0
+            ? $this->max_options
+            : ($this->configured_max_options ?? max(1, (int) config('wire-tomselect.max_options', 20)));
 
-        if ($ids !== []) {
-            $valueField = $this->getValueField(true);
-            $loaded = $results->map(fn (Model $item): string => (string) $item->{$valueField})->all();
-            $missing = array_values(array_filter($ids, fn (mixed $id): bool => ! in_array((string) $id, $loaded, true)));
+        return min($requested, $this->optionCeiling());
+    }
 
-            if ($missing !== []) {
-                $results = $results->concat(
-                    $this->baseBuilder()->whereIn($this->getValueField(), $missing)->get()
-                );
-            }
+    private function optionCeiling(): int
+    {
+        return max(1, (int) config('wire-tomselect.max_options_limit', 100));
+    }
+
+    /**
+     * @param  array<int, int|string|float>  $ids
+     * @return Collection<int, covariant Model>
+     */
+    private function findByIds(array $ids): Collection
+    {
+        $query = $this->builder();
+        $ids = $this->idsForKeyType($query->getModel(), $ids);
+
+        return $ids === [] ? new Collection : $query->whereIn($this->getValueField(), $ids)->get();
+    }
+
+    /**
+     * Drop ids the key column cannot hold. PostgreSQL raises an error for them, and
+     * MySQL would turn "5abc" into 5.
+     *
+     * @param  array<int, int|string|float>  $ids
+     * @return array<int, int|string|float>
+     */
+    private function idsForKeyType(Model $model, array $ids): array
+    {
+        if ($this->getValueField(true) !== $model->getKeyName()) {
+            return $ids;
         }
 
-        return $this->map($results);
+        if ($model->getKeyType() === 'int') {
+            return array_values(array_filter(
+                array_map(fn (int|string|float $id): int|false => filter_var($id, FILTER_VALIDATE_INT), $ids),
+                fn (int|false $id): bool => $id !== false,
+            ));
+        }
+
+        if (in_array(HasUuids::class, class_uses_recursive($model), true)) {
+            return array_values(array_filter($ids, fn (int|string|float $id): bool => Str::isUuid($id)));
+        }
+
+        return $ids;
     }
 
     /**
@@ -414,106 +422,48 @@ abstract class SearchComponent extends Component
      *
      * @return array<string, mixed>
      */
-    protected function tomselectConfig(): array
+    protected function tomselectConfig(string $name): array
     {
         return [
-            'name' => $this->name,
-            'multiple' => (bool) $this->multiple,
-            'searchable' => (bool) $this->searchable,
-            'removeButton' => (bool) $this->is_remove_button || (bool) $this->multiple,
+            'name' => $name,
+            'searchable' => $this->searchable,
+            'loadOnFocus' => $this->load_on_focus,
+            'removeButton' => $this->is_remove_button || $this->multiple === true,
             'createEvent' => $this->create_event,
-            'createLoad' => $this->create_load,
+            'createLoad' => $this->create_load_component
+                ? array_map(trim(...), explode(',', $this->create_load_component))
+                : [],
             'loadThrottle' => (int) config('wire-tomselect.load_throttle', 300),
             'minSearchLength' => (int) config('wire-tomselect.min_search_length', 1),
-            'reactiveProps' => $this->getReactiveProps(),
+            'messages' => [
+                'empty' => __('No results found'),
+                'failed' => __('Could not load the options. Please try again.'),
+            ],
         ];
     }
 
     /**
      * Fall back to the parent's wire:model property when no name attribute was given.
      */
-    protected function resolveName(): void
+    private function resolveName(): string
     {
         if (blank($this->name)) {
-            $bindings = store($this)->get('bindings', []);
-            $this->name = (string) (array_keys($bindings)[0] ?? '');
+            $this->name = (string) (array_key_first(store($this)->get('bindings', [])) ?? '');
         }
 
         if (blank($this->name)) {
             throw new InvalidArgumentException(sprintf('[%s] requires a unique "name" attribute or a wire:model binding.', static::class));
         }
 
-        if (blank($this->select_id)) {
-            $this->baseSelectId();
-        }
-    }
-
-    /**
-     * Load the default options plus the selected ones, through the 1.x entry points
-     * so that subclasses overriding baseMap() or baseMapWithId() keep working.
-     */
-    protected function loadSelectedOptions(): void
-    {
-        $ids = $this->selectedIds();
-
-        if ($ids === []) {
-            $this->baseMap();
-        } elseif (is_array($this->value)) {
-            $this->baseMapWithIds($ids);
-        } else {
-            $this->baseMapWithId($ids[0]);
-        }
-    }
-
-    /**
-     * Whether every selected id is present in the loaded options.
-     */
-    protected function hasOptionsForSelectedIds(): bool
-    {
-        $ids = $this->selectedIds();
-
-        if ($ids === []) {
-            return true;
-        }
-
-        $loaded = [];
-
-        foreach (is_array($this->data) ? $this->data : [] as $option) {
-            if (is_array($option) && isset($option['id']) && is_scalar($option['id'])) {
-                $loaded[] = (string) $option['id'];
-            }
-        }
-
-        foreach ($ids as $id) {
-            if (! in_array((string) $id, $loaded, true)) {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    /**
-     * Run the subclass configuration, then apply the config default and ceiling to the option limit.
-     */
-    protected function applyConfiguration(): void
-    {
-        $this->configure();
-
-        $default = max(1, (int) config('wire-tomselect.max_options', 20));
-        $limit = max(1, (int) config('wire-tomselect.max_options_limit', 100));
-
-        $requested = $this->max_options_override ?: ((int) $this->max_options ?: $default);
-
-        $this->max_options = min($requested, $limit);
+        return $this->name;
     }
 
     /**
      * The currently selected ids as a flat list.
      *
-     * @return array<int, mixed>
+     * @return array<int, int|string|float>
      */
-    protected function selectedIds(): array
+    private function selectedIds(): array
     {
         return $this->sanitizeIds(is_array($this->value) ? $this->value : [$this->value]);
     }
@@ -525,33 +475,14 @@ abstract class SearchComponent extends Component
      * @param  array<mixed>  $ids
      * @return array<int, int|string|float>
      */
-    protected function sanitizeIds(array $ids): array
+    private function sanitizeIds(array $ids): array
     {
-        $limit = max(1, (int) config('wire-tomselect.max_options_limit', 100));
-
         $ids = array_filter($ids, fn (mixed $id): bool => (is_int($id) || is_float($id) || is_string($id)) && $id !== '');
 
-        return array_slice(array_values(array_unique($ids, SORT_REGULAR)), 0, $limit);
+        return array_slice(array_values(array_unique($ids, SORT_REGULAR)), 0, $this->optionCeiling());
     }
 
-    protected function reactiveSignature(): ?string
-    {
-        $props = $this->getReactiveProps();
-
-        if ($props === []) {
-            return null;
-        }
-
-        $values = [];
-
-        foreach ($props as $prop) {
-            $values[$prop] = $this->{$prop};
-        }
-
-        return md5(json_encode($values) ?: '');
-    }
-
-    protected function toBoolean(mixed $value): bool
+    private function toBoolean(mixed $value): bool
     {
         return is_bool($value) ? $value : filter_var($value, FILTER_VALIDATE_BOOL);
     }
