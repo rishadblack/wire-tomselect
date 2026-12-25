@@ -18,6 +18,33 @@ abstract class SearchComponent extends Component
 {
     use ComponentHelpers;
 
+    /** Methods of this class the browser may call. Every other method declared here is refused. */
+    public const BROWSER_METHODS = ['searchBuilder', 'baseMap', 'baseMapWithId'];
+
+    /** Properties of this class the browser may write. Every other property declared here is refused. */
+    public const BROWSER_PROPERTIES = ['value', 'data'];
+
+    /**
+     * Whether the browser may call the method. Methods a subclass adds itself are left to Livewire.
+     */
+    final public static function isBrowserCallable(string $method): bool
+    {
+        return in_array($method, self::BROWSER_METHODS, true)
+            || ! method_exists(self::class, $method)
+            || method_exists(Component::class, $method);
+    }
+
+    /**
+     * Whether the browser may write the property. Properties a subclass adds itself are left to
+     * Livewire, and so are reactive ones: the parent updates them and Livewire refuses the browser.
+     */
+    final public static function isBrowserWritable(string $property): bool
+    {
+        return in_array($property, self::BROWSER_PROPERTIES, true)
+            || ! property_exists(self::class, $property)
+            || (new \ReflectionProperty(static::class, $property))->getAttributes(Reactive::class) !== [];
+    }
+
     #[Modelable]
     public $value; // Bound model property for selected value
 

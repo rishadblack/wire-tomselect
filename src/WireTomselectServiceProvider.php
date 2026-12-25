@@ -2,7 +2,12 @@
 
 namespace Rishadblack\WireTomselect;
 
+use Exception;
 use Illuminate\Support\ServiceProvider;
+use Livewire\Exceptions\MethodNotFoundException;
+use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
+
+use function Livewire\on;
 
 class WireTomselectServiceProvider extends ServiceProvider
 {
@@ -18,10 +23,38 @@ class WireTomselectServiceProvider extends ServiceProvider
         // $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
         // $this->loadRoutesFrom(__DIR__.'/routes.php');
 
+        $this->guardConfiguration();
+
         // Publishing is only necessary when using the CLI.
         if ($this->app->runningInConsole()) {
             $this->bootForConsole();
         }
+    }
+
+    /**
+     * Livewire lets the browser call public methods and write public properties. The
+     * configuration of a dropdown is public for its subclasses only, so refuse it here.
+     *
+     * @return void
+     */
+    protected function guardConfiguration(): void
+    {
+        on('call', function ($component, $method) {
+            if ($component instanceof SearchComponent && ! $component::isBrowserCallable($method)) {
+                throw new MethodNotFoundException($method);
+            }
+        });
+
+        on('update', function ($component, $path) {
+            $property = explode('.', $path, 2)[0];
+
+            if ($component instanceof SearchComponent && ! $component::isBrowserWritable($property)) {
+                // The first Livewire 3 releases have no exception class of their own for this.
+                throw class_exists(CannotUpdateLockedPropertyException::class)
+                    ? new CannotUpdateLockedPropertyException($property)
+                    : new Exception('Cannot update locked property: ['.$property.']');
+            }
+        });
     }
 
     /**
