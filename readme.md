@@ -520,7 +520,7 @@ The error disappears when the user changes the selection.
 
 ## Security
 
-- **Configuration cannot be changed from the browser.** Every configuration property, including the limit, the search and label fields and the loaded options, is `#[Locked]`. A tampered request throws `CannotUpdateLockedPropertyException`.
+- **Configuration cannot be changed from the browser.** Every configuration property, including the limit and the search and label fields, is `#[Locked]`, and the methods that set them (`setLabelField()`, `setSearchField()`, ...) cannot be called from the browser. The browser can only search and load options. Public methods you add to a subclass yourself are callable, as in any Livewire component.
 - **`builder()` is your authorization boundary.** Whatever it returns can be listed and searched by anyone who can load the page. Scope it on shared tables:
 
   ```php

@@ -34,6 +34,14 @@ abstract class SearchComponent extends Component
     public const MAX_SEARCH_LENGTH = 255;
 
     /**
+     * Methods of this class the browser may call. Every other method declared here
+     * is refused, including when a subclass overrides it.
+     *
+     * @var array<int, string>
+     */
+    public const BROWSER_METHODS = ['searchBuilder', 'baseMap', 'baseMapWithId', 'baseMapWithIds'];
+
+    /**
      * Cache of reactive property names per concrete class.
      *
      * @var array<class-string, array<int, string>>
@@ -153,6 +161,24 @@ abstract class SearchComponent extends Component
     /** Fingerprint of the reactive props used to render the current options. */
     #[Locked]
     public ?string $reactive_signature = null;
+
+    /**
+     * Whether the browser may call the method. Methods a subclass adds itself are left to Livewire.
+     */
+    final public static function isBrowserCallable(string $method): bool
+    {
+        return in_array($method, self::BROWSER_METHODS, true)
+            || ! method_exists(self::class, $method)
+            || method_exists(Component::class, $method);
+    }
+
+    /**
+     * Whether the browser may write the property. Properties a subclass adds itself are left to Livewire.
+     */
+    final public static function isBrowserWritable(string $property): bool
+    {
+        return in_array($property, ['value', 'data'], true) || ! property_exists(self::class, $property);
+    }
 
     /**
      * The base Eloquent query for the dropdown.

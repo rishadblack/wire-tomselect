@@ -56,7 +56,7 @@ it('keeps the loaded options when the reactive prop is unchanged', function () {
     User::create(['name' => 'Zed', 'email' => 'zed@example.com', 'country_id' => 1]);
 
     SupportReactiveProps::$pendingChildParams[$component->instance()->getId()] = ['country_id' => 1];
-    $component->call('getReactiveProps'); // any non-renderless call, so the component re-renders
+    $component->set('value', User::where('name', 'Amy')->value('id'));
 
     expect(collect($component->get('data'))->pluck('name')->all())->toBe(['Amy']);
 });

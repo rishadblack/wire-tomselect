@@ -2,6 +2,18 @@
 
 All notable changes to `rishadblack/wire-tomselect` are documented in this file.
 
+## 2.0.3 - 2026-12-25
+
+### Security
+
+- The configuration methods (`setLabelField()`, `setValueField()`, `setSearchField()`, `isSearchable()`, `setMaxOptions()`, ...) could be called from the browser. On a dropdown that does not set the field itself in `configure()`, a crafted request could show or search any column of the rows returned by `builder()`. Only `searchBuilder()`, `baseMap()`, `baseMapWithId()` and `baseMapWithIds()` can now be called from the browser. **Upgrading is recommended for everyone on 2.x.**
+- A subclass that redeclares a configuration property (`public $search_field = [...];`) lost its lock, so the browser could change it. These properties are now refused whatever the subclass declares.
+- A page that was tampered with before the upgrade keeps its signed state. Change `livewire.release_token` when you deploy to invalidate pages that are already open.
+
+### Fixed
+
+- The readme said the loaded options are locked. They have not been since 2.0.1; nothing on the server trusts them.
+
 ## 2.0.2 - 2026-10-08
 
 ### Changed
