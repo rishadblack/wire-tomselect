@@ -164,6 +164,7 @@ Behaviour worth knowing:
 - If `builder()` has no `limit`, the option limit is applied, searchable or not.
 - The selected value is always loaded, even when it falls outside the limit.
 - Searching ignores case, and `%` and `_` are ordinary characters.
+- JSON columns, such as translated names, are searched in every language. On MySQL and MariaDB only the values are searched, not the keys. A joined table needs its real name in the search field; under an alias its JSON columns stay case-sensitive.
 
 ```php
 public function builder(): Builder

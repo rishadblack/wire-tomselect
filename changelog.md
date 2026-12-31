@@ -2,6 +2,12 @@
 
 All notable changes to `rishadblack/wire-tomselect` are documented in this file.
 
+## 3.0.1 - 2026-12-31
+
+### Fixed
+
+- On MySQL and MariaDB, searching a JSON column (such as a translated name) only matched the exact letter case: `elec` did not find `Electricity`. It now ignores case, and matches the stored values only: a key such as `en`, quotes and brackets no longer count as text. JSON paths (`name->en`) ignore case too. Ordinary columns keep the same condition. Each search reads the column types of the searched tables once.
+
 ## 3.0.0 - 2026-12-25
 
 See "Upgrading from 2.x" in the [readme](readme.md#upgrading-from-2x).

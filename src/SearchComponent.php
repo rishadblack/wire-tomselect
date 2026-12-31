@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\MySqlConnection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -169,14 +170,29 @@ abstract class SearchComponent extends Component
         $term = str_replace(['!', '%', '_', '['], ['!!', '!%', '!_', $driver === 'sqlsrv' ? '![' : '['], $search);
         $pattern = ($this->search_from_start ? '' : '%').$term.'%';
 
-        return $query->where(function (Builder $query) use ($grammar, $driver, $pattern): void {
+        $jsonFields = $this->jsonSearchFields($query->getModel());
+
+        return $query->where(function (Builder $query) use ($grammar, $driver, $pattern, $jsonFields): void {
             foreach ($this->getSearchField() as $field) {
                 $column = $grammar->wrap($field);
 
-                // PostgreSQL's LIKE is case-sensitive; the other databases follow the collation.
-                $query->orWhereRaw($driver === 'pgsql'
-                    ? "{$column}::text ilike ? escape '!'"
-                    : "{$column} like ? escape '!'", [$pattern]);
+                if (in_array($field, $jsonFields, true)) {
+                    // JSON_SEARCH looks at the values only, never at the keys or the JSON punctuation.
+                    $query->orWhereRaw(
+                        "if(json_valid({$column}), json_search(lower({$column}), 'one', lower(?), '!') is not null, {$column} like ? escape '!')",
+                        [$pattern, $pattern],
+                    );
+
+                    continue;
+                }
+
+                $query->orWhereRaw(match (true) {
+                    // PostgreSQL's LIKE is case-sensitive; the other databases follow the collation.
+                    $driver === 'pgsql' => "{$column}::text ilike ? escape '!'",
+                    // A value taken out of a JSON column has a binary collation on MySQL and MariaDB.
+                    $this->isMysql($driver) && str_contains($field, '->') => "lower({$column}) like lower(?) escape '!'",
+                    default => "{$column} like ? escape '!'",
+                }, [$pattern]);
             }
         });
     }
@@ -415,6 +431,43 @@ abstract class SearchComponent extends Component
         }
 
         return $ids;
+    }
+
+    /**
+     * The search fields stored in a JSON column on MySQL or MariaDB. Those columns have a binary
+     * collation, so LIKE is case-sensitive on them. Reads the schema, because a cast does not
+     * tell: translated names may just as well live in an ordinary text column.
+     *
+     * @return array<int, string>
+     */
+    private function jsonSearchFields(Model $model): array
+    {
+        $connection = $model->getConnection();
+
+        if (! $connection instanceof MySqlConnection) {
+            return [];
+        }
+
+        $isMaria = $connection->isMaria();
+        $jsonColumns = [];
+
+        return array_values(array_filter($this->getSearchField(), function (string $field) use ($connection, $model, $isMaria, &$jsonColumns): bool {
+            $table = str_contains($field, '.') ? Str::beforeLast($field, '.') : $model->getTable();
+
+            $jsonColumns[$table] ??= array_column(array_filter(
+                $connection->getSchemaBuilder()->getColumns($table),
+                // MariaDB's JSON type is an alias of LONGTEXT with a binary collation.
+                fn (array $column): bool => $column['type_name'] === 'json'
+                    || ($isMaria && $column['type_name'] === 'longtext' && $column['collation'] === 'utf8mb4_bin'),
+            ), 'name');
+
+            return in_array(Str::afterLast($field, '.'), $jsonColumns[$table], true);
+        }));
+    }
+
+    private function isMysql(string $driver): bool
+    {
+        return in_array($driver, ['mysql', 'mariadb'], true);
     }
 
     /**

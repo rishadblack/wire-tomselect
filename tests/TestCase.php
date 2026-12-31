@@ -35,9 +35,9 @@ abstract class TestCase extends Orchestra
             $app['config']->set('database.connections.testing', [
                 ...$app['config']->get("database.connections.{$driver}"),
                 'host' => '127.0.0.1',
-                'database' => 'testing',
+                'database' => env('TEST_DATABASE_NAME', 'testing'),
                 'username' => $driver === 'mysql' ? 'root' : 'postgres',
-                'password' => 'password',
+                'password' => env('TEST_DATABASE_PASSWORD', 'password'),
             ]);
         }
     }
@@ -55,6 +55,7 @@ abstract class TestCase extends Orchestra
     {
         Schema::dropIfExists('users');
         Schema::dropIfExists('posts');
+        Schema::dropIfExists('categories');
 
         Schema::create('users', function (Blueprint $table): void {
             $table->id();
@@ -67,6 +68,12 @@ abstract class TestCase extends Orchestra
             $table->id();
             $table->unsignedBigInteger('user_id');
             $table->string('title');
+        });
+
+        Schema::create('categories', function (Blueprint $table): void {
+            $table->id();
+            $table->json('name')->nullable();
+            $table->string('label')->nullable();
         });
     }
 }
